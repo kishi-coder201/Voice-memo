@@ -126,7 +126,7 @@ button:active{opacity:.6}
     <canvas id="wave"></canvas>
     <div id="head"></div>
     <div id="hint"></div>
-    <div id="legend"><span style="--c:#0a84ff">高</span><span style="--c:#30d158">やや高</span><span style="--c:#ffd60a">やや低</span><span style="--c:#ff9f0a">低</span></div>
+    <div id="legend"><span style="--c:#0a84ff">高音</span><span style="--c:#30d158">中高音</span><span style="--c:#ffd60a">中低音</span><span style="--c:#ff9f0a">低音</span></div>
   </div>
 
   <div id="controls">
@@ -190,7 +190,12 @@ button:active{opacity:.6}
       <div class="speeds" id="bandBtns" style="grid-template-columns:repeat(2,1fr)">
         <button data-c="1">オン</button><button data-c="0">オフ</button>
       </div>
-      <div class="note">波形の1本1本を、高い音（青）・やや高い音（緑）・やや低い音（黄）・低い音（オレンジ）の割合で色分けします。</div>
+      <div class="note">吹奏楽の楽器の音域をもとに4つに分けて、波形の1本1本をその割合で色分けします。<br>
+      <span style="color:#0a84ff">■</span> 高音（約1000Hz〜）：フルート・ピッコロ・オーボエ・Esクラ・鍵盤打楽器<br>
+      <span style="color:#30d158">■</span> 中高音（約400〜1000Hz）：トランペット・アルトサックス・クラリネット・ホルン<br>
+      <span style="color:#ffd60a">■</span> 中低音（約160〜400Hz）：トロンボーン・ユーフォニアム・テナーサックス<br>
+      <span style="color:#ff9f0a">■</span> 低音（〜約160Hz）：チューバ・バリトンサックス・バスクラ・ファゴット・コントラバス<br>
+      ※楽器の音には倍音も含まれるので、目安です。</div>
       <div class="sect">保存について</div>
       <div class="note" id="storageNote">録音はこの端末のブラウザ内に保存されます。大事な録音は一覧の「共有」からファイルに書き出してください。</div>
     </div>
@@ -467,7 +472,11 @@ async function decodeMemo(m){
   return {data:rendered.getChannelData(0),sr};
 }
 // 4つの音域（低・やや低・やや高・高）の大きさを波形1本ごとに計算
-const BAND_CUT=[250,1000,4000];
+// 低音：チューバ・バリサク・バスクラ・ファゴット・コントラバス（〜約160Hz）
+// 中低音：トロンボーン・ユーフォ・テナーサックス・ホルンの低め（約160〜400Hz）
+// 中高音：トランペット・アルトサックス・クラリネット・ホルン（約400〜1000Hz）
+// 高音：フルート・ピッコロ・オーボエ・Esクラ・鍵盤打楽器（約1000Hz〜）
+const BAND_CUT=[160,400,1000];
 const BAND_COL=['#ff9f0a','#ffd60a','#30d158','#0a84ff'];   // 低→高
 async function bandsFrom(data,sr){
   const OAC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
@@ -476,12 +485,14 @@ async function bandsFrom(data,sr){
   const s=off.createBufferSource(); s.buffer=b;
   const mg=off.createChannelMerger(4);
   const f=(type,fr)=>{const x=off.createBiquadFilter(); x.type=type; x.frequency.value=fr; x.Q.value=0.707; return x;};
+  // 吹奏楽の音域に合わせた区切り（BAND_CUT）。境目をはっきりさせるため2段ずつ重ねる
+  const [c1,c2,c3]=BAND_CUT;
   const chains=[
-    [f('lowpass',250),f('lowpass',250)],
-    [f('highpass',250),f('lowpass',1000)],
-    [f('highpass',1000),f('lowpass',4000)],
-    [f('highpass',4000),f('highpass',4000)]];
-  chains.forEach((c,i)=>{ s.connect(c[0]); c[0].connect(c[1]); c[1].connect(mg,0,i); });
+    [f('lowpass',c1),f('lowpass',c1)],
+    [f('highpass',c1),f('highpass',c1),f('lowpass',c2),f('lowpass',c2)],
+    [f('highpass',c2),f('highpass',c2),f('lowpass',c3),f('lowpass',c3)],
+    [f('highpass',c3),f('highpass',c3)]];
+  chains.forEach((c,i)=>{ s.connect(c[0]); for(let j=1;j<c.length;j++) c[j-1].connect(c[j]); c[c.length-1].connect(mg,0,i); });
   off.destination.channelCount=4; off.destination.channelCountMode='explicit'; off.destination.channelInterpretation='discrete';
   mg.connect(off.destination); s.start(0);
   const r=await new Promise((res,rej)=>{ off.oncomplete=e=>res(e.renderedBuffer); const p=off.startRendering(); if(p&&p.then) p.then(res,rej); });

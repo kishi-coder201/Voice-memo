@@ -166,6 +166,11 @@ button:active{opacity:.6}
       <div class="sect">再生速度</div>
       <div class="speeds" id="speeds"></div>
       <div class="note">選んだ速度は保存され、新しく録音しても、アプリを開き直しても変わりません。音の高さは変わりません。</div>
+      <div class="sect">再生の音量</div>
+      <div class="speeds" id="boostBtns" style="grid-template-columns:repeat(2,1fr)">
+        <button data-b="1">音量アップ オン</button><button data-b="0">オフ</button>
+      </div>
+      <div class="note">オンにすると、録音ごとに割れないぎりぎりまで自動で音量を上げて再生します。録音したデータそのものは変わりません。</div>
       <div class="sect">保存について</div>
       <div class="note" id="storageNote">録音はこの端末のブラウザ内に保存されます。大事な録音は一覧の「共有」からファイルに書き出してください。</div>
     </div>
@@ -194,6 +199,7 @@ const store={
   set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
 };
 let speed=store.get('vm_speed',1);
+let boostOn=store.get('vm_boost',true);
 if(!SPEEDS.includes(speed)) speed=1;
 
 // ---------- IndexedDB ----------
@@ -381,7 +387,7 @@ function loadMemo(m){
   if(objUrl) URL.revokeObjectURL(objUrl);
   objUrl=URL.createObjectURL(new Blob([m.buf],{type:m.mime}));
   audio.src=objUrl; audio.load();
-  viewT=0; lastIcon=null;
+  viewT=0; lastIcon=null; applyBoost();
   setMode('play');
 }
 function stopAudio(){ try{audio.pause()}catch(e){} drag=null; inertia=null; }
@@ -392,15 +398,30 @@ function monoNode(){
   g.channelCount=1; g.channelCountMode='explicit'; g.channelInterpretation='speakers';
   return g;
 }
+let boostNode=null, limiter=null;
+function boostGain(){
+  if(!boostOn||!cur||!cur.peaks||!cur.peaks.length) return 1;
+  // 上位0.1%を除いた最大値を基準に（一瞬の雑音で上がらなくならないように）
+  const arr=cur.peaks.slice().sort((a,b)=>a-b);
+  const pk=arr[Math.floor((arr.length-1)*0.999)]||0;
+  if(pk<0.001) return 1;
+  return Math.min(10,Math.max(1,0.9/pk));
+}
+function applyBoost(){ if(boostNode) boostNode.gain.value=boostGain(); }
 async function ensurePlayGraph(){
   try{
     actx=actx||new (window.AudioContext||window.webkitAudioContext)();
     if(!playGraph){
       const s=actx.createMediaElementSource(audio);
       const g=monoNode();
-      s.connect(g); g.connect(actx.destination);
+      boostNode=actx.createGain();
+      limiter=actx.createDynamicsCompressor();   // 万一のときの割れ防止
+      limiter.threshold.value=-2; limiter.knee.value=0; limiter.ratio.value=20;
+      limiter.attack.value=0.002; limiter.release.value=0.1;
+      s.connect(g); g.connect(boostNode); boostNode.connect(limiter); limiter.connect(actx.destination);
       playGraph=true;
     }
+    applyBoost();
     if(actx.state!=='running') await actx.resume();
   }catch(e){}
 }
@@ -609,6 +630,10 @@ for(const v of SPEEDS){
   $('speeds').appendChild(b);
 }
 updateSpeedUI();
+
+function updateBoostUI(){ [...$('boostBtns').children].forEach(b=>b.classList.toggle('sel',(b.dataset.b==='1')===boostOn)); }
+[...$('boostBtns').children].forEach(b=>b.onclick=()=>{ boostOn=b.dataset.b==='1'; store.set('vm_boost',boostOn); applyBoost(); updateBoostUI(); });
+updateBoostUI();
 
 // ---------- ボタン ----------
 $('recBig').onclick=()=>{ mode==='recording'?stopRec():startRec(); };

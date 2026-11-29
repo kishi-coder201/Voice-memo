@@ -80,6 +80,10 @@ button:active{opacity:.6}
 .ibtn{width:38px;height:38px;border-radius:19px;background:var(--panel2);display:flex;align-items:center;justify-content:center;flex:none}
 .ibtn svg{width:19px;height:19px}
 .ibtn.del{color:var(--red)}
+#selBar{display:flex;justify-content:space-between;padding:10px 12px;border-top:1px solid var(--line)}
+.chk{width:26px;height:26px;border-radius:50%;border:2px solid var(--sub);flex:none;display:flex;align-items:center;justify-content:center}
+.item.on .chk{background:var(--blue);border-color:var(--blue)}
+.item.on .chk::after{content:"";width:7px;height:12px;border:solid #fff;border-width:0 2.5px 2.5px 0;transform:translate(0,-2px) rotate(45deg)}
 .empty{color:var(--sub);text-align:center;padding:40px 0}
 .sect{padding:16px 16px 6px;color:var(--sub);font-size:13px}
 .speeds{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:0 16px}
@@ -167,9 +171,11 @@ button:active{opacity:.6}
 <!-- 一覧 -->
 <div class="sheetBg hide" id="listSheet">
   <div class="sheet">
-    <div class="sheetHead"><button class="hbtn" id="btnImport">＋ 取り込む</button><h2>録音一覧</h2><button class="hbtn" data-close>閉じる</button></div>
+    <div class="sheetHead"><button class="hbtn" id="btnImport">＋ 取り込む</button><h2>録音一覧</h2>
+      <div style="display:flex"><button class="hbtn" id="btnSel">選択</button><button class="hbtn" data-close id="btnListClose">閉じる</button></div></div>
     <input type="file" id="fileIn" accept="audio/*,video/*,.m4a,.mp3,.wav,.aac,.mp4,.mov" class="hide">
     <div class="sheetBody" id="listBody"></div>
+    <div id="selBar" class="hide"><button class="hbtn" id="btnSelAll">すべて選択</button><button class="hbtn" id="btnSelDel" style="color:var(--red)">削除</button></div>
   </div>
 </div>
 
@@ -847,7 +853,37 @@ const ICON={
   share:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v13"/></svg>',
   del:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>'
 };
+let selMode=false, sel=new Set(), listCache=[];
+function setSelMode(on){
+  selMode=on; sel.clear();
+  $('btnSel').textContent=on?'完了':'選択';
+  $('btnImport').style.visibility=on?'hidden':'visible';
+  $('btnListClose').classList.toggle('hide',on);
+  $('selBar').classList.toggle('hide',!on);
+  renderList();
+}
+function updateSelBar(){
+  $('btnSelDel').textContent=sel.size?`削除（${sel.size}）`:'削除';
+  $('btnSelDel').style.opacity=sel.size?1:.4;
+  $('btnSelAll').textContent=(sel.size&&sel.size===listCache.length)?'選択を解除':'すべて選択';
+}
+$('btnSel').onclick=()=>setSelMode(!selMode);
+$('btnSelAll').onclick=()=>{
+  if(sel.size===listCache.length) sel.clear(); else listCache.forEach(m=>sel.add(m.id));
+  renderList();
+};
+$('btnSelDel').onclick=async()=>{
+  if(!sel.size) return;
+  const ok=await dialog({title:`${sel.size}件の録音を削除しますか？`,text:'元に戻せません',ok:'削除',danger:true});
+  if(!ok) return;
+  let fail=0;
+  for(const id of [...sel]){ try{ await dbDel(id) }catch(e){ fail++ } }
+  if(cur&&sel.has(cur.id)){ stopAudio(); cur=null; P.memo=null; setMode('idle'); }
+  toast(fail?`${fail}件削除できませんでした`:'削除しました');
+  setSelMode(false);
+};
 async function openList(){
+  if(selMode) setSelMode(false);
   $('listSheet').classList.remove('hide');
   await renderList();
 }
@@ -856,10 +892,20 @@ async function renderList(){
   let list=[];
   try{ list=await dbAll() }catch(e){ body.innerHTML='<div class="empty">読み込みに失敗しました</div>'; return; }
   list.sort((a,b)=>b.date-a.date);
+  listCache=list;
+  if(selMode) updateSelBar();
   if(!list.length){ body.innerHTML='<div class="empty">まだ録音がありません</div>'; return; }
   body.innerHTML='';
   for(const m of list){
     const el=document.createElement('div');
+    if(selMode){
+      el.className='item'+(sel.has(m.id)?' on':'');
+      el.innerHTML=`<span class="chk"></span><div class="itemMain"><div class="itemName"></div><div class="itemMeta"><span>${fmtDate(m.date)}</span><span>${fmt(m.duration,false)}</span></div></div>`;
+      el.querySelector('.itemName').textContent=m.name;
+      el.onclick=()=>{ sel.has(m.id)?sel.delete(m.id):sel.add(m.id); el.classList.toggle('on',sel.has(m.id)); updateSelBar(); };
+      body.appendChild(el);
+      continue;
+    }
     el.className='item'+(cur&&cur.id===m.id?' cur':'');
     el.innerHTML=`<div class="itemMain"><div class="itemName"></div><div class="itemMeta"><span>${fmtDate(m.date)}</span><span>${fmt(m.duration,false)}</span></div></div>
       <button class="ibtn" data-a="edit" aria-label="名前変更">${ICON.edit}</button>
@@ -994,6 +1040,7 @@ $('btnImport').onclick=()=>{ $('fileIn').value=''; $('fileIn').click(); };
 $('fileIn').onchange=async()=>{
   const f=$('fileIn').files&&$('fileIn').files[0];
   if(!f) return;
+  $('fileIn').value='';   // 同じファイルをもう一度選べるように
   const name=f.name.replace(/\.[^.]+$/,'');
   toast('読み込み中…');
   let r=null;

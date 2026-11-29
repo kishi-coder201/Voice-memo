@@ -262,7 +262,7 @@ try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}ca
 let mode='idle';          // idle | recording | play
 let cur=null;             // 再生中のメモ
 let viewT=0;              // 表示している時刻（秒）
-let stream=null,actx=null,srcNode=null,mixNode=null,recDest=null,playGraph=false,analyser=null,rec=null,chunks=[],recPeaks=[],recStart=0,recDur=0,peakTimer=null,tdBuf=null,wakeLock=null;
+let stream=null,actx=null,rctx=null,srcNode=null,mixNode=null,recDest=null,playGraph=false,analyser=null,rec=null,chunks=[],recPeaks=[],recStart=0,recDur=0,peakTimer=null,tdBuf=null,wakeLock=null;
 let drag=null, inertia=null;
 
 // ---------- 小物 ----------
@@ -351,16 +351,16 @@ async function startRec(){
     toast('マイクを使えません。マイクの許可を確認してください'); return;
   }
   try{
-    actx=actx||new (window.AudioContext||window.webkitAudioContext)();
-    if(actx.state!=='running') await actx.resume();
-    srcNode=actx.createMediaStreamSource(stream);
-    mixNode=monoNode();               // 左右どちらの入力でもモノラルにまとめる
+    rctx=new (window.AudioContext||window.webkitAudioContext)();   // 録音専用（再生用とは分ける）
+    if(rctx.state!=='running') await rctx.resume();
+    srcNode=rctx.createMediaStreamSource(stream);
+    mixNode=monoNode(rctx);           // 左右どちらの入力でもモノラルにまとめる
     srcNode.connect(mixNode);
-    analyser=actx.createAnalyser(); analyser.fftSize=2048;
+    analyser=rctx.createAnalyser(); analyser.fftSize=2048;
     mixNode.connect(analyser);
     tdBuf=new Float32Array(analyser.fftSize);
     try{
-      recDest=actx.createMediaStreamDestination();
+      recDest=rctx.createMediaStreamDestination();
       recDest.channelCount=1; recDest.channelCountMode='explicit';
       mixNode.connect(recDest);
     }catch(e){recDest=null}
@@ -397,6 +397,8 @@ async function finishRec(){
   const mime=(rec&&rec.mimeType)||pickMime()||'audio/mp4';
   try{ stream&&stream.getTracks().forEach(t=>t.stop()) }catch(e){}
   try{ srcNode&&srcNode.disconnect(); mixNode&&mixNode.disconnect() }catch(e){}
+  try{ rctx&&rctx.close() }catch(e){}
+  rctx=null; analyser=null;
   try{ wakeLock&&wakeLock.release() }catch(e){}
   try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
   stream=null; srcNode=null; mixNode=null; recDest=null; wakeLock=null;
@@ -455,7 +457,19 @@ function stretch(data,sr,r){
 }
 
 const P={orig:null,sr:0,dur:0,cache:{},ready:null,src:null,playing:false,want:false,st0:0,ctx0:0,rate:1,loop:null,tok:0,memo:null};
-function getCtx(){ actx=actx||new (window.AudioContext||window.webkitAudioContext)(); return actx; }
+function getCtx(){
+  if(actx&&(actx.state==='closed'||actx.state==='interrupted')) resetCtx();
+  actx=actx||new (window.AudioContext||window.webkitAudioContext)();
+  return actx;
+}
+function resetCtx(){
+  try{ actx&&actx.state!=='closed'&&actx.close() }catch(e){}
+  actx=null; playGraph=false; boostNode=null; limiter=null;
+}
+// iPadで音を出せる状態にする（ボタンを押した瞬間に無音を1つ鳴らす）
+function unlock(ac){
+  try{ const b=ac.createBuffer(1,1,22050), s=ac.createBufferSource(); s.buffer=b; s.connect(ac.destination); s.start(0); }catch(e){}
+}
 function dur(){ if(!cur) return 0; return (P.memo===cur&&P.dur)?P.dur:cur.duration; }
 const clampT=t=>Math.min(Math.max(0,t),dur());
 
@@ -553,8 +567,8 @@ function pausePlay(){ if(P.playing) viewT=clampT(curPos()); P.want=false; P.tok+
 function stopAudio(){ pausePlay(); drag=null; inertia=null; }
 
 // 音量アップの経路
-function monoNode(){
-  const g=actx.createGain();
+function monoNode(c){
+  const g=(c||actx).createGain();
   g.channelCount=1; g.channelCountMode='explicit'; g.channelInterpretation='speakers';
   return g;
 }
@@ -581,13 +595,18 @@ function buildGraph(){
   playGraph=true;
 }
 
-async function startAt(pos){
+async function startAt(pos,retry=false){
   const tok=++P.tok;
   stopSrc();
   P.want=true; updatePlayIcon();
-  const ac=getCtx(); buildGraph(); applyBoost();
-  try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
-  try{ if(ac.state!=='running') await ac.resume(); }catch(e){}
+  try{ if(navigator.audioSession&&navigator.audioSession.type!=='playback') navigator.audioSession.type='playback' }catch(e){}
+  let ac=getCtx();
+  unlock(ac);
+  const rs=ac.resume&&ac.resume();
+  buildGraph(); applyBoost();
+  try{ await Promise.race([rs,new Promise(r=>setTimeout(r,400))]); }catch(e){}
+  if(ac.state!=='running'&&!retry){ resetCtx(); ac=getCtx(); unlock(ac); try{ await Promise.race([ac.resume(),new Promise(r=>setTimeout(r,400))]); }catch(e){} buildGraph(); applyBoost(); }
+  if(tok!==P.tok) return;
   const rate=speed;
   let buf;
   try{ buf=await getBuf(rate); }catch(e){ if(tok===P.tok){ P.want=false; updatePlayIcon(); toast('再生できませんでした'); } return; }
@@ -605,6 +624,16 @@ async function startAt(pos){
   Object.assign(P,{src,playing:true,st0:off,ctx0:t0,rate});
   src.onended=()=>{ if(P.src!==src) return; P.src=null; P.playing=false; P.want=false; viewT=dur(); updatePlayIcon(); };
   updatePlayIcon();
+  // 見張り：時間が進んでいなければ（音が出ていない）作り直してもう一度
+  const c0=ac.currentTime;
+  setTimeout(()=>{
+    if(P.src!==src||tok!==P.tok) return;
+    if(ac.currentTime-c0<0.2||ac.state!=='running'){
+      const pos2=pos; stopSrc(); resetCtx(); P.cache={};
+      if(!retry) startAt(pos2,true);
+      else { P.want=false; updatePlayIcon(); toast('音を出せませんでした。ページを開き直してください'); }
+    }
+  },700);
 }
 function loadMemo(m){
   stopAudio();

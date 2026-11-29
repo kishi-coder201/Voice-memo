@@ -167,10 +167,10 @@ button:active{opacity:.6}
       <div class="speeds" id="speeds"></div>
       <div class="note">選んだ速度は保存され、新しく録音しても、アプリを開き直しても変わりません。音の高さは変わりません。</div>
       <div class="sect">再生の音量</div>
-      <div class="speeds" id="boostBtns" style="grid-template-columns:repeat(2,1fr)">
-        <button data-b="1">音量アップ オン</button><button data-b="0">オフ</button>
+      <div class="speeds" id="boostBtns" style="grid-template-columns:repeat(4,1fr)">
+        <button data-b="0">オフ</button><button data-b="1">標準</button><button data-b="2">強め</button><button data-b="3">最大</button>
       </div>
-      <div class="note">オンにすると、録音ごとに割れないぎりぎりまで自動で音量を上げて再生します。録音したデータそのものは変わりません。</div>
+      <div class="note">ふだんの音の大きさを基準に音量を上げ、はみ出す大きな音だけを自動で抑えます。強くするほど大きく聞こえますが、強弱の差は小さくなります。録音したデータそのものは変わりません。</div>
       <div class="sect">保存について</div>
       <div class="note" id="storageNote">録音はこの端末のブラウザ内に保存されます。大事な録音は一覧の「共有」からファイルに書き出してください。</div>
     </div>
@@ -199,7 +199,8 @@ const store={
   set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
 };
 let speed=store.get('vm_speed',1);
-let boostOn=store.get('vm_boost',true);
+let boostLv=store.get('vm_boostLv',2);
+if(![0,1,2,3].includes(boostLv)) boostLv=2;
 if(!SPEEDS.includes(speed)) speed=1;
 
 // ---------- IndexedDB ----------
@@ -388,6 +389,7 @@ function loadMemo(m){
   objUrl=URL.createObjectURL(new Blob([m.buf],{type:m.mime}));
   audio.src=objUrl; audio.load();
   viewT=0; lastIcon=null; applyBoost();
+  try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
   setMode('play');
 }
 function stopAudio(){ try{audio.pause()}catch(e){} drag=null; inertia=null; }
@@ -399,13 +401,16 @@ function monoNode(){
   return g;
 }
 let boostNode=null, limiter=null;
+const BOOST=[null,{target:0.30,max:8},{target:0.50,max:16},{target:0.75,max:30}];
 function boostGain(){
-  if(!boostOn||!cur||!cur.peaks||!cur.peaks.length) return 1;
-  // 上位0.1%を除いた最大値を基準に（一瞬の雑音で上がらなくならないように）
-  const arr=cur.peaks.slice().sort((a,b)=>a-b);
-  const pk=arr[Math.floor((arr.length-1)*0.999)]||0;
-  if(pk<0.001) return 1;
-  return Math.min(10,Math.max(1,0.9/pk));
+  const cfg=BOOST[boostLv];
+  if(!cfg||!cur||!cur.peaks||!cur.peaks.length) return 1;
+  // 無音部分を除いた「ふだんの音」の大きさ（中央値）を基準にする
+  let mx=0; for(const v of cur.peaks) if(v>mx) mx=v;
+  if(mx<0.0005) return 1;
+  const act=cur.peaks.filter(v=>v>mx*0.1).sort((a,b)=>a-b);
+  const typ=act[Math.floor(act.length*0.5)]||mx;
+  return Math.min(cfg.max,Math.max(1,cfg.target/typ));
 }
 function applyBoost(){ if(boostNode) boostNode.gain.value=boostGain(); }
 async function ensurePlayGraph(){
@@ -416,8 +421,8 @@ async function ensurePlayGraph(){
       const g=monoNode();
       boostNode=actx.createGain();
       limiter=actx.createDynamicsCompressor();   // 万一のときの割れ防止
-      limiter.threshold.value=-2; limiter.knee.value=0; limiter.ratio.value=20;
-      limiter.attack.value=0.002; limiter.release.value=0.1;
+      limiter.threshold.value=-3; limiter.knee.value=0; limiter.ratio.value=20;
+      limiter.attack.value=0.001; limiter.release.value=0.15;
       s.connect(g); g.connect(boostNode); boostNode.connect(limiter); limiter.connect(actx.destination);
       playGraph=true;
     }
@@ -631,8 +636,8 @@ for(const v of SPEEDS){
 }
 updateSpeedUI();
 
-function updateBoostUI(){ [...$('boostBtns').children].forEach(b=>b.classList.toggle('sel',(b.dataset.b==='1')===boostOn)); }
-[...$('boostBtns').children].forEach(b=>b.onclick=()=>{ boostOn=b.dataset.b==='1'; store.set('vm_boost',boostOn); applyBoost(); updateBoostUI(); });
+function updateBoostUI(){ [...$('boostBtns').children].forEach(b=>b.classList.toggle('sel',+b.dataset.b===boostLv)); }
+[...$('boostBtns').children].forEach(b=>b.onclick=()=>{ boostLv=+b.dataset.b; store.set('vm_boostLv',boostLv); applyBoost(); updateBoostUI(); });
 updateBoostUI();
 
 // ---------- ボタン ----------

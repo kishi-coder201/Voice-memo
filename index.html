@@ -546,7 +546,7 @@ cv.addEventListener('pointermove',e=>{
 function endDrag(e){
   if(mk&&e.pointerId===mk.id){
     mk=null; saveLoop();
-    if(loopOn()&&!audio.paused&&viewT>=cur.loopB) seekTo(cur.loopA);
+    seekTo(cur.loopA);   // 動かしたらAに戻る（再生中ならそのまま続ける）
     return;
   }
   if(!drag||e.pointerId!==drag.id) return;

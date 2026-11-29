@@ -454,7 +454,10 @@ async function play(){
 function togglePlay(){
   if(mode!=='play') return;
   if(intendPlaying()){ audio.pause(); drag&&(drag.wasPlaying=false); inertia&&(inertia.wasPlaying=false); }
-  else play();
+  else{
+    if(loopOn()) seekTo(cur.loopA);   // ループ中は一時停止後の再生をAから
+    play();
+  }
   updatePlayIcon();
 }
 function seekTo(t){

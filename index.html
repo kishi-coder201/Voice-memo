@@ -918,23 +918,92 @@ function toWav(data,sr){
   for(let i=0;i<n;i++){ const x=Math.max(-1,Math.min(1,data[i])); v.setInt16(44+i*2,x<0?x*0x8000:x*0x7fff,true); }
   return buf;
 }
+// 動画の音がうまく取り出せないとき：実際に再生しながら音を取り出す
+function captureFromMedia(file,onProg,cancelRef){
+  return new Promise(async(res,rej)=>{
+    const url=URL.createObjectURL(file);
+    const v=document.createElement('video');
+    v.playsInline=true; v.setAttribute('playsinline',''); v.preload='auto'; v.src=url;
+    const ac=getCtx();
+    let src,sp,mute,chunks=[],done=false;
+    const fin=(ok)=>{
+      if(done) return; done=true;
+      try{ v.pause(); sp&&sp.disconnect(); src&&src.disconnect(); mute&&mute.disconnect(); }catch(e){}
+      URL.revokeObjectURL(url);
+      if(!ok) return rej(new Error('cancel'));
+      let n=0; for(const c of chunks) n+=c.length;
+      const data=new Float32Array(n); let o=0; for(const c of chunks){ data.set(c,o); o+=c.length; }
+      res({data,sr:ac.sampleRate});
+    };
+    cancelRef.cancel=()=>fin(false);
+    try{
+      try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
+      if(ac.state!=='running') await ac.resume();
+      src=ac.createMediaElementSource(v);
+      sp=ac.createScriptProcessor(4096,2,1);
+      mute=ac.createGain(); mute.gain.value=0;
+      sp.onaudioprocess=e=>{
+        if(v.paused||done) return;
+        const ib=e.inputBuffer, a=ib.getChannelData(0), b=ib.numberOfChannels>1?ib.getChannelData(1):a;
+        const out=new Float32Array(a.length);
+        for(let i=0;i<a.length;i++) out[i]=(a[i]+b[i])*0.5;
+        chunks.push(out);
+        if(v.duration) onProg(v.currentTime/v.duration, v.duration-v.currentTime);
+      };
+      src.connect(sp); sp.connect(mute); mute.connect(ac.destination);
+      v.onended=()=>setTimeout(()=>fin(true),300);
+      v.onerror=()=>{ if(!done){ done=true; rej(new Error('media')); } };
+      await v.play();
+    }catch(e){ if(!done){ done=true; URL.revokeObjectURL(url); rej(e); } }
+  });
+}
+function isSilent(d){ for(let i=0;i<d.length;i+=7) if(Math.abs(d[i])>0.0005) return false; return true; }
+function progressDialog(title){
+  const host=$('dlgHost');
+  host.innerHTML=`<div class="dlg"><div class="dlgBox"><p></p><small id="pgTxt">準備中…</small>
+    <div style="margin:14px 16px 0;height:6px;border-radius:3px;background:#333;overflow:hidden"><div id="pgBar" style="height:100%;width:0;background:var(--blue)"></div></div>
+    <div class="dlgBtns"><button id="pgCancel">キャンセル</button></div></div></div>`;
+  host.querySelector('p').textContent=title;
+  return {
+    set(f,rest){ $('pgBar').style.width=Math.round(f*100)+'%'; $('pgTxt').textContent=`${Math.round(f*100)}%　残り約${Math.ceil(rest)}秒（画面はこのままで）`; },
+    onCancel(fn){ $('pgCancel').onclick=fn; },
+    close(){ host.innerHTML=''; }
+  };
+}
+async function saveImported(name,data,sr){
+  const now=Date.now();
+  const memo={id:String(now),name:name||defaultName(now),date:now,
+    duration:data.length/sr,mime:'audio/wav',peaks:[],buf:toWav(data,sr)};
+  await dbPut(memo);
+  $('listSheet').classList.add('hide');
+  loadMemo(memo);
+  toast('取り込みました');
+}
 $('btnImport').onclick=()=>{ $('fileIn').value=''; $('fileIn').click(); };
 $('fileIn').onchange=async()=>{
   const f=$('fileIn').files&&$('fileIn').files[0];
   if(!f) return;
+  const name=f.name.replace(/\.[^.]+$/,'');
   toast('読み込み中…');
+  let r=null;
+  try{ r=await decodeMemo({buf:await f.arrayBuffer()}); }catch(e){ r=null; }
+  if(r&&r.data.length&&!isSilent(r.data)){
+    try{ await saveImported(name,r.data,r.sr); }catch(e){ toast('保存できませんでした（容量不足の可能性）'); }
+    return;
+  }
+  // 直接読めない・無音だった → 再生しながら取り出す（動画の長さぶん時間がかかる）
+  const ok=await dialog({title:'動画の音を取り出します',text:'動画と同じ長さの時間がかかります。終わるまで画面はこのままにしてください。',ok:'はじめる'});
+  if(!ok) return;
+  const pd=progressDialog('音を取り出し中'), cref={};
+  pd.onCancel(()=>cref.cancel&&cref.cancel());
   try{
-    const {data,sr}=await decodeMemo({buf:await f.arrayBuffer()});
-    if(!data.length) throw 0;
-    const now=Date.now();
-    const memo={id:String(now),name:f.name.replace(/\.[^.]+$/,'')||defaultName(now),date:now,
-      duration:data.length/sr,mime:'audio/wav',peaks:[],buf:toWav(data,sr)};
-    await dbPut(memo);
-    $('listSheet').classList.add('hide');
-    loadMemo(memo);
-    toast('取り込みました');
+    const c=await captureFromMedia(f,(fr,rest)=>pd.set(fr,rest),cref);
+    pd.close();
+    if(!c.data.length||isSilent(c.data)){ toast('音が見つかりませんでした'); return; }
+    await saveImported(name,c.data,c.sr);
   }catch(e){
-    toast('このファイルは読み込めませんでした');
+    pd.close();
+    if(e&&e.message!=='cancel') toast('このファイルは読み込めませんでした');
   }
 };
 

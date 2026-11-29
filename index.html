@@ -226,7 +226,7 @@ let viewT=0;              // 表示している時刻（秒）
 let audio=new Audio(); audio.preload='auto';
 try{audio.preservesPitch=true;audio.webkitPreservesPitch=true}catch(e){}
 let objUrl=null;
-let stream=null,actx=null,srcNode=null,analyser=null,rec=null,chunks=[],recPeaks=[],recStart=0,recDur=0,peakTimer=null,tdBuf=null,wakeLock=null;
+let stream=null,actx=null,srcNode=null,mixNode=null,recDest=null,playGraph=false,analyser=null,rec=null,chunks=[],recPeaks=[],recStart=0,recDur=0,peakTimer=null,tdBuf=null,wakeLock=null;
 let drag=null, inertia=null;
 
 // ---------- 小物 ----------
@@ -307,8 +307,9 @@ async function startRec(){
     toast('このブラウザは録音に対応していません'); return;
   }
   stopAudio();
+  try{ if(navigator.audioSession) navigator.audioSession.type='auto' }catch(e){}
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
   }catch(e){
     toast('マイクを使えません。マイクの許可を確認してください'); return;
   }
@@ -316,12 +317,20 @@ async function startRec(){
     actx=actx||new (window.AudioContext||window.webkitAudioContext)();
     if(actx.state!=='running') await actx.resume();
     srcNode=actx.createMediaStreamSource(stream);
+    mixNode=monoNode();               // 左右どちらの入力でもモノラルにまとめる
+    srcNode.connect(mixNode);
     analyser=actx.createAnalyser(); analyser.fftSize=2048;
-    srcNode.connect(analyser);
+    mixNode.connect(analyser);
     tdBuf=new Float32Array(analyser.fftSize);
-  }catch(e){analyser=null}
+    try{
+      recDest=actx.createMediaStreamDestination();
+      recDest.channelCount=1; recDest.channelCountMode='explicit';
+      mixNode.connect(recDest);
+    }catch(e){recDest=null}
+  }catch(e){analyser=null;recDest=null}
+  const recStream=(recDest&&recDest.stream.getAudioTracks().length)?recDest.stream:stream;
   const mime=pickMime();
-  try{ rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined) }catch(e){ rec=new MediaRecorder(stream) }
+  try{ rec=new MediaRecorder(recStream,mime?{mimeType:mime}:undefined) }catch(e){ rec=new MediaRecorder(recStream) }
   chunks=[];
   rec.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data) };
   rec.onstop=finishRec;
@@ -350,9 +359,10 @@ function stopRec(){
 async function finishRec(){
   const mime=(rec&&rec.mimeType)||pickMime()||'audio/mp4';
   try{ stream&&stream.getTracks().forEach(t=>t.stop()) }catch(e){}
-  try{ srcNode&&srcNode.disconnect() }catch(e){}
+  try{ srcNode&&srcNode.disconnect(); mixNode&&mixNode.disconnect() }catch(e){}
   try{ wakeLock&&wakeLock.release() }catch(e){}
-  stream=null; srcNode=null; wakeLock=null;
+  try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
+  stream=null; srcNode=null; mixNode=null; recDest=null; wakeLock=null;
   const blob=new Blob(chunks,{type:mime}); chunks=[];
   if(!blob.size||recDur<0.3){ toast('録音が短すぎたため保存しませんでした'); setMode(cur?'play':'idle'); return; }
   const now=Date.now();
@@ -376,7 +386,27 @@ function loadMemo(m){
 }
 function stopAudio(){ try{audio.pause()}catch(e){} drag=null; inertia=null; }
 function applySpeed(){ try{audio.playbackRate=speed; audio.defaultPlaybackRate=speed}catch(e){} }
+// 再生音を左右両方のスピーカーへ（片側だけの録音も両方から鳴らす）
+function monoNode(){
+  const g=actx.createGain();
+  g.channelCount=1; g.channelCountMode='explicit'; g.channelInterpretation='speakers';
+  return g;
+}
+async function ensurePlayGraph(){
+  try{
+    actx=actx||new (window.AudioContext||window.webkitAudioContext)();
+    if(!playGraph){
+      const s=actx.createMediaElementSource(audio);
+      const g=monoNode();
+      s.connect(g); g.connect(actx.destination);
+      playGraph=true;
+    }
+    if(actx.state!=='running') await actx.resume();
+  }catch(e){}
+}
 async function play(){
+  try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
+  await ensurePlayGraph();
   if(viewT>=dur()-0.05) viewT=0;
   try{ if(Math.abs(audio.currentTime-viewT)>0.05) audio.currentTime=viewT }catch(e){}
   applySpeed();

@@ -167,7 +167,8 @@ button:active{opacity:.6}
 <!-- 一覧 -->
 <div class="sheetBg hide" id="listSheet">
   <div class="sheet">
-    <div class="sheetHead"><h2>録音一覧</h2><button class="hbtn" data-close>閉じる</button></div>
+    <div class="sheetHead"><button class="hbtn" id="btnImport">＋ 取り込む</button><h2>録音一覧</h2><button class="hbtn" data-close>閉じる</button></div>
+    <input type="file" id="fileIn" accept="audio/*,video/*,.m4a,.mp3,.wav,.aac,.mp4,.mov" class="hide">
     <div class="sheetBody" id="listBody"></div>
   </div>
 </div>
@@ -277,7 +278,7 @@ function pickMime(){
   }
   return '';
 }
-const extOf=mime=>/mp4|aac|m4a/.test(mime)?'.m4a':/webm/.test(mime)?'.webm':/ogg/.test(mime)?'.ogg':'.audio';
+const extOf=mime=>/wav/.test(mime)?'.wav':/mp4|aac|m4a/.test(mime)?'.m4a':/webm/.test(mime)?'.webm':/ogg/.test(mime)?'.ogg':'.audio';
 
 // ---------- 画面の切替 ----------
 function setMode(m){
@@ -905,6 +906,37 @@ async function share(m){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),10000);
 }
+
+// ---------- ファイルの取り込み ----------
+function toWav(data,sr){
+  const n=data.length, buf=new ArrayBuffer(44+n*2), v=new DataView(buf);
+  const w=(o,str)=>{for(let i=0;i<str.length;i++) v.setUint8(o+i,str.charCodeAt(i));};
+  w(0,'RIFF'); v.setUint32(4,36+n*2,true); w(8,'WAVE'); w(12,'fmt ');
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
+  w(36,'data'); v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){ const x=Math.max(-1,Math.min(1,data[i])); v.setInt16(44+i*2,x<0?x*0x8000:x*0x7fff,true); }
+  return buf;
+}
+$('btnImport').onclick=()=>{ $('fileIn').value=''; $('fileIn').click(); };
+$('fileIn').onchange=async()=>{
+  const f=$('fileIn').files&&$('fileIn').files[0];
+  if(!f) return;
+  toast('読み込み中…');
+  try{
+    const {data,sr}=await decodeMemo({buf:await f.arrayBuffer()});
+    if(!data.length) throw 0;
+    const now=Date.now();
+    const memo={id:String(now),name:f.name.replace(/\.[^.]+$/,'')||defaultName(now),date:now,
+      duration:data.length/sr,mime:'audio/wav',peaks:[],buf:toWav(data,sr)};
+    await dbPut(memo);
+    $('listSheet').classList.add('hide');
+    loadMemo(memo);
+    toast('取り込みました');
+  }catch(e){
+    toast('このファイルは読み込めませんでした');
+  }
+};
 
 // ---------- 設定 ----------
 for(const v of SPEEDS){

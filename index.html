@@ -499,16 +499,42 @@ audio.addEventListener('pause',updatePlayIcon);
 audio.addEventListener('playing',updatePlayIcon);
 
 // ---------- 波形ドラッグ（波形そのものを動かす） ----------
+// A・Bの線をつかんで動かす
+let mk=null;
+function canvasX(e){ return e.clientX-cv.getBoundingClientRect().left; }
+function hitMarker(x){
+  if(!cur||cur.loopA==null) return null;
+  const cx=cw/2; let best=null, bd=26;
+  for(const k of ['loopA','loopB']){
+    if(cur[k]==null) continue;
+    const d=Math.abs(x-(cx+(cur[k]-viewT)*PPS));
+    if(d<bd){ bd=d; best=k; }
+  }
+  return best;
+}
+function moveMarker(x){
+  const k=mk.k, tt=viewT+(x-cw/2)/PPS+mk.off;
+  if(k==='loopA') cur.loopA=Math.max(0,Math.min(tt,(cur.loopB!=null?cur.loopB:dur())-0.1));
+  else cur.loopB=Math.min(dur(),Math.max(tt,cur.loopA+0.1));
+  updateLoopUI();
+}
 cv.addEventListener('pointerdown',e=>{
   if(mode!=='play') return;
   e.preventDefault();
   try{cv.setPointerCapture(e.pointerId)}catch(_){}
+  const x=canvasX(e), k=hitMarker(x);
+  if(k){
+    inertia=null;
+    mk={id:e.pointerId,k,off:cur[k]-(viewT+(x-cw/2)/PPS)};
+    return;
+  }
   const wasPlaying=intendPlaying();
   inertia=null;
   drag={id:e.pointerId,x:e.clientX,t0:viewT,wasPlaying,lx:e.clientX,lt:performance.now(),v:0,moved:false};
   if(!audio.paused) audio.pause();
 });
 cv.addEventListener('pointermove',e=>{
+  if(mk&&e.pointerId===mk.id){ moveMarker(canvasX(e)); return; }
   if(!drag||e.pointerId!==drag.id) return;
   const dx=e.clientX-drag.x;
   if(Math.abs(dx)>3) drag.moved=true;
@@ -518,6 +544,11 @@ cv.addEventListener('pointermove',e=>{
   drag.lx=e.clientX; drag.lt=now;
 });
 function endDrag(e){
+  if(mk&&e.pointerId===mk.id){
+    mk=null; saveLoop();
+    if(loopOn()&&!audio.paused&&viewT>=cur.loopB) seekTo(cur.loopA);
+    return;
+  }
   if(!drag||e.pointerId!==drag.id) return;
   const d=drag; drag=null;
   if(performance.now()-d.lt>80) d.v=0;  // 止めてから離したら慣性なし
@@ -591,11 +622,21 @@ function frame(){
     const xa=cx+(cur.loopA-t)*PPS;
     const xb=cur.loopB!=null?cx+(cur.loopB-t)*PPS:null;
     if(xb!=null){ ctx.fillStyle='rgba(255,159,10,.16)'; ctx.fillRect(xa,top,xb-xa,ch-top); }
-    ctx.fillStyle='#ff9f0a'; ctx.font='bold 12px -apple-system,sans-serif';
-    for(const [x,l] of [[xa,'A'],[xb,'B']]){
+    ctx.font='bold 13px -apple-system,sans-serif'; ctx.textAlign='center';
+    for(const [x,l,k] of [[xa,'A','loopA'],[xb,'B','loopB']]){
       if(x==null) continue;
-      ctx.fillRect(x-1,top,2,ch-top);
-      ctx.fillText(l,x+(l==='A'?8:-8),top+14);
+      const on=mk&&mk.k===k;
+      ctx.fillStyle='#ff9f0a';
+      ctx.fillRect(x-(on?2:1.5),top,on?4:3,ch-top);
+      // つまみ
+      const tw=on?30:26, th=on?26:22, ty=top+2;
+      ctx.beginPath();
+      if(ctx.roundRect) ctx.roundRect(x-tw/2,ty,tw,th,6); else ctx.rect(x-tw/2,ty,tw,th);
+      ctx.fill();
+      ctx.fillStyle='#000'; ctx.fillText(l,x,ty+th/2+5);
+      // 下のつまみ
+      ctx.fillStyle='#ff9f0a';
+      ctx.beginPath(); ctx.arc(x,ch-10,on?9:7,0,Math.PI*2); ctx.fill();
     }
   }
   // 波形

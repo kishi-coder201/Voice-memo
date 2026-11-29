@@ -471,6 +471,21 @@ audio.addEventListener('ended',()=>{
 });
 
 // ---------- A-Bループ ----------
+// 画面の描画（約16ms）とは別に、4msごとにBを見張って正確に戻す
+let loopTimer=null, loopSeeking=false;
+const LOOP_LEAD=0.012;   // 戻る操作にかかる時間のぶん少し早めに
+function checkLoop(){
+  if(!loopOn()||audio.paused||loopSeeking||drag||mk) return;
+  const t=audio.currentTime;
+  if(t>=cur.loopB-LOOP_LEAD*speed&&t<cur.loopB+1.5){
+    loopSeeking=true;
+    try{ audio.currentTime=cur.loopA }catch(e){}
+    viewT=cur.loopA;
+  }
+}
+audio.addEventListener('seeked',()=>{ loopSeeking=false; });
+audio.addEventListener('playing',()=>{ if(!loopTimer) loopTimer=setInterval(checkLoop,4); });
+audio.addEventListener('pause',()=>{ clearInterval(loopTimer); loopTimer=null; loopSeeking=false; });
 const loopOn=()=>!!(cur&&cur.loopA!=null&&cur.loopB!=null&&cur.loopB>cur.loopA);
 function saveLoop(){ if(cur) dbPut(cur).catch(()=>{}); updateLoopUI(); }
 function updateLoopUI(){
@@ -588,7 +603,7 @@ function frame(){
     if(Math.abs(inertia.v)<0.00008||viewT<=0||viewT>=dur()){ const r=inertia.wasPlaying; inertia=null; finishSeek(r); }
   }else if(mode==='play'&&!drag&&!audio.paused){
     viewT=audio.currentTime;
-    if(loopOn()&&viewT>=cur.loopB&&viewT<cur.loopB+1){ seekTo(cur.loopA); }
+    if(loopOn()&&viewT>=cur.loopB+0.05&&viewT<cur.loopB+1.5&&!loopSeeking){ seekTo(cur.loopA); }
   }
   let t, peaks, total;
   if(mode==='recording'){ t=(performance.now()-recStart)/1000; peaks=recPeaks; total=t; }

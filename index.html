@@ -54,6 +54,10 @@ header h1{font-size:17px;font-weight:600;margin:0}
 .skip{width:60px;height:60px;background:var(--panel2)}
 .skip svg{width:34px;height:34px}
 #recSmall{width:64px;height:64px;border:3px solid #fff}
+.ab{width:56px;height:56px;background:var(--panel2);font-size:22px;font-weight:700;color:#fff}
+.ab.set{background:#ff9f0a;color:#000}
+.ab.clr{width:44px;height:44px;font-size:18px;color:var(--sub)}
+#loopInfo{color:#ff9f0a;font-size:13px;font-variant-numeric:tabular-nums}
 #recSmall .dot{width:48px;height:48px;border-radius:50%;background:var(--red)}
 .hide{display:none!important}
 button:active{opacity:.6}
@@ -127,13 +131,19 @@ button:active{opacity:.6}
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 13l4-4"/><path d="M3.3 17a10 10 0 1 1 17.4 0"/></svg>
         <span id="speedLabel">1×</span>
       </button>
+      <div id="loopInfo"></div>
       <div id="status"></div>
     </div>
     <div id="right">
       <!-- 録音モード -->
       <button id="recBig" class="round" aria-label="録音"><span class="dot"></span></button>
       <!-- 再生モード -->
-      <button id="recSmall" class="round hide" aria-label="新しく録音"><span class="dot"></span></button>
+      <div class="row hide" id="abRow">
+        <button class="round ab clr hide" id="abClr" aria-label="ループ解除">✕</button>
+        <button class="round ab" id="btnA" aria-label="ループ開始位置A">A</button>
+        <button class="round ab" id="btnB" aria-label="ループ終了位置B">B</button>
+        <button id="recSmall" class="round hide" aria-label="新しく録音"><span class="dot"></span></button>
+      </div>
       <div class="row hide" id="playRow">
         <button class="round skip" id="back15" aria-label="15秒戻る">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v4.5h4.5"/><text x="12" y="15.5" font-size="8" fill="currentColor" stroke="none" text-anchor="middle" font-weight="700">15</text></svg>
@@ -273,6 +283,8 @@ function setMode(m){
   $('recBig').setAttribute('aria-label',rec?'停止':'録音');
   $('recSmall').classList.toggle('hide',!play);
   $('playRow').classList.toggle('hide',!play);
+  $('abRow').classList.toggle('hide',!play);
+  updateLoopUI();
   $('speedChip').classList.toggle('hide',rec);
   $('time').classList.toggle('rec',rec);
   $('head').classList.toggle('rec',rec||m==='idle');
@@ -433,7 +445,8 @@ async function ensurePlayGraph(){
 async function play(){
   try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
   await ensurePlayGraph();
-  if(viewT>=dur()-0.05) viewT=0;
+  if(loopOn()&&viewT>=cur.loopB-0.02) viewT=cur.loopA;
+  else if(viewT>=dur()-0.05) viewT=loopOn()?cur.loopA:0;
   try{ if(Math.abs(audio.currentTime-viewT)>0.05) audio.currentTime=viewT }catch(e){}
   applySpeed();
   try{ await audio.play(); applySpeed(); }catch(e){ toast('再生できませんでした') }
@@ -449,7 +462,39 @@ function seekTo(t){
   try{ audio.currentTime=viewT }catch(e){}
 }
 audio.addEventListener('play',applySpeed);
-audio.addEventListener('ended',()=>{ viewT=dur(); updatePlayIcon(); });
+audio.addEventListener('ended',()=>{
+  if(loopOn()){ seekTo(cur.loopA); play(); return; }
+  viewT=dur(); updatePlayIcon();
+});
+
+// ---------- A-Bループ ----------
+const loopOn=()=>!!(cur&&cur.loopA!=null&&cur.loopB!=null&&cur.loopB>cur.loopA);
+function saveLoop(){ if(cur) dbPut(cur).catch(()=>{}); updateLoopUI(); }
+function updateLoopUI(){
+  const a=cur&&cur.loopA!=null, b=cur&&cur.loopB!=null;
+  $('btnA').classList.toggle('set',a);
+  $('btnB').classList.toggle('set',b);
+  $('abClr').classList.toggle('hide',!(a||b));
+  $('loopInfo').textContent = loopOn() ? `ループ中 ${fmt(cur.loopA)} 〜 ${fmt(cur.loopB)}`
+    : a ? `A ${fmt(cur.loopA)}　Bを押すとループ` : '';
+}
+$('btnA').onclick=()=>{
+  if(!cur) return;
+  cur.loopA=viewT;
+  if(cur.loopB!=null&&cur.loopB<=viewT+0.1) cur.loopB=null;
+  saveLoop();
+};
+$('btnB').onclick=()=>{
+  if(!cur) return;
+  if(cur.loopA==null) cur.loopA=0;          // Aなしなら最初から
+  if(viewT<=cur.loopA+0.1){ toast('BはAより後ろで押してください'); return; }
+  cur.loopB=viewT;
+  saveLoop();
+  const wasPlaying=intendPlaying();
+  seekTo(cur.loopA);
+  if(wasPlaying) play();
+};
+$('abClr').onclick=()=>{ if(!cur) return; cur.loopA=null; cur.loopB=null; saveLoop(); };
 audio.addEventListener('pause',updatePlayIcon);
 audio.addEventListener('playing',updatePlayIcon);
 
@@ -509,6 +554,7 @@ function frame(){
     if(Math.abs(inertia.v)<0.00008||viewT<=0||viewT>=dur()){ const r=inertia.wasPlaying; inertia=null; finishSeek(r); }
   }else if(mode==='play'&&!drag&&!audio.paused){
     viewT=audio.currentTime;
+    if(loopOn()&&viewT>=cur.loopB&&viewT<cur.loopB+1){ seekTo(cur.loopA); }
   }
   let t, peaks, total;
   if(mode==='recording'){ t=(performance.now()-recStart)/1000; peaks=recPeaks; total=t; }
@@ -540,6 +586,18 @@ function frame(){
   ctx.fillStyle='#2c2c2e';
   for(let x=(cx-(t*PPS))%8; x<cw; x+=8){ ctx.fillRect(x,mid-0.5,3,1); }
 
+  // ループ区間
+  if(mode==='play'&&cur&&cur.loopA!=null){
+    const xa=cx+(cur.loopA-t)*PPS;
+    const xb=cur.loopB!=null?cx+(cur.loopB-t)*PPS:null;
+    if(xb!=null){ ctx.fillStyle='rgba(255,159,10,.16)'; ctx.fillRect(xa,top,xb-xa,ch-top); }
+    ctx.fillStyle='#ff9f0a'; ctx.font='bold 12px -apple-system,sans-serif';
+    for(const [x,l] of [[xa,'A'],[xb,'B']]){
+      if(x==null) continue;
+      ctx.fillRect(x-1,top,2,ch-top);
+      ctx.fillText(l,x+(l==='A'?8:-8),top+14);
+    }
+  }
   // 波形
   const i0=Math.max(0,Math.floor((t-cx/PPS)/DT)-1), i1=Math.min(peaks.length-1,Math.ceil((t+cx/PPS)/DT)+1);
   const recCol='#ff6b62';

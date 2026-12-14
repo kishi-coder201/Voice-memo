@@ -49,19 +49,19 @@ header h1{font-size:17px;font-weight:600;margin:0}
 #right{display:flex;flex-direction:column;align-items:flex-end;gap:16px}
 .row{display:flex;align-items:center;gap:14px}
 .round{border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none}
-#recBig{width:124px;height:124px;border:5px solid #fff;}
-#recBig .dot{width:98px;height:98px;border-radius:50%;background:var(--red);transition:all .2s ease}
-#recBig.on .dot{width:46px;height:46px;border-radius:9px}
+#recBig{width:min(176px,40vw);height:min(176px,40vw);border:6px solid #fff;}
+#recBig .dot{width:82%;height:82%;border-radius:50%;background:var(--red);transition:all .2s ease}
+#recBig.on .dot{width:40%;height:40%;border-radius:12px}
 #playBig{width:116px;height:116px;background:#fff;color:#000}
 #playBig svg{width:52px;height:52px}
 .skip{width:60px;height:60px;background:var(--panel2)}
 .skip svg{width:34px;height:34px}
-#recSmall{width:64px;height:64px;border:3px solid #fff}
+#recSmall{width:84px;height:84px;border:4px solid #fff}
 .ab{width:56px;height:56px;background:var(--panel2);font-size:22px;font-weight:700;color:#fff}
 .ab.set{background:#ff9f0a;color:#000}
 .ab.clr{width:44px;height:44px;font-size:18px;color:var(--sub)}
 #loopInfo{color:#ff9f0a;font-size:13px;font-variant-numeric:tabular-nums}
-#recSmall .dot{width:48px;height:48px;border-radius:50%;background:var(--red)}
+#recSmall .dot{width:64px;height:64px;border-radius:50%;background:var(--red)}
 .hide{display:none!important}
 button:active{opacity:.6}
 
@@ -339,17 +339,47 @@ function updatePlayIcon(){
 }
 
 // ---------- 録音 ----------
+let recStarting=false, recFinishing=false, recStopTimer=null;
+function cleanupMic(){
+  try{ stream&&stream.getTracks().forEach(t=>t.stop()) }catch(e){}
+  try{ srcNode&&srcNode.disconnect(); mixNode&&mixNode.disconnect() }catch(e){}
+  try{ rctx&&rctx.state!=='closed'&&rctx.close() }catch(e){}
+  stream=null; srcNode=null; mixNode=null; recDest=null; rctx=null; analyser=null;
+}
+async function getMic(){
+  const opt={audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}};
+  for(let i=0;i<2;i++){
+    const st=await navigator.mediaDevices.getUserMedia(opt);
+    const tr=st.getAudioTracks()[0];
+    if(tr&&tr.readyState==='live'&&!tr.muted) return st;
+    // スリープ明けなどで使えないマイクが返ってきた → いったん止めて取り直す
+    st.getTracks().forEach(t=>t.stop());
+    await new Promise(r=>setTimeout(r,400));
+  }
+  throw new Error('mic not live');
+}
 async function startRec(){
+  if(recStarting||recFinishing||mode==='recording') return;
+  recStarting=true;
+  try{ await startRecInner(); } finally { recStarting=false; }
+}
+async function startRecInner(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!window.MediaRecorder){
     toast('このブラウザは録音に対応していません'); return;
   }
   stopAudio();
-  try{ if(navigator.audioSession) navigator.audioSession.type='auto' }catch(e){}
+  cleanupMic();                          // 前回の残り（スリープで中断したものなど）を片付ける
+  rec=null; chunks=[];
+  try{ if(navigator.audioSession) navigator.audioSession.type='play-and-record' }catch(e){}
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    stream=await getMic();
   }catch(e){
-    toast('マイクを使えません。マイクの許可を確認してください'); return;
+    cleanupMic();
+    toast(e&&e.name==='NotAllowedError'?'マイクの許可を確認してください':'マイクを使えませんでした。もう一度押してください');
+    return;
   }
+  // 録音中にマイクが切れたら（スリープ・着信など）そこまでを保存
+  stream.getAudioTracks().forEach(t=>{ t.onended=()=>{ if(mode==='recording') stopRec(); }; });
   try{
     rctx=new (window.AudioContext||window.webkitAudioContext)();   // 録音専用（再生用とは分ける）
     if(rctx.state!=='running') await rctx.resume();
@@ -390,10 +420,18 @@ function stopRec(){
   if(mode!=='recording'||!rec) return;
   recDur=(performance.now()-recStart)/1000;
   samplePeak(); clearInterval(peakTimer); peakTimer=null;
-  try{ rec.state!=='inactive'&&rec.stop() }catch(e){ finishRec() }
   $('status').textContent='保存中…';
+  try{
+    if(rec.state!=='inactive'){ rec.stop(); clearTimeout(recStopTimer); recStopTimer=setTimeout(finishRec,2000); }
+    else finishRec();
+  }catch(e){ finishRec(); }
 }
 async function finishRec(){
+  if(recFinishing||mode!=='recording') return;
+  recFinishing=true; clearTimeout(recStopTimer);
+  try{ await finishRecInner(); } finally { recFinishing=false; rec=null; }
+}
+async function finishRecInner(){
   const mime=(rec&&rec.mimeType)||pickMime()||'audio/mp4';
   try{ stream&&stream.getTracks().forEach(t=>t.stop()) }catch(e){}
   try{ srcNode&&srcNode.disconnect(); mixNode&&mixNode.disconnect() }catch(e){}
@@ -403,7 +441,8 @@ async function finishRec(){
   try{ if(navigator.audioSession) navigator.audioSession.type='playback' }catch(e){}
   stream=null; srcNode=null; mixNode=null; recDest=null; wakeLock=null;
   const blob=new Blob(chunks,{type:mime}); chunks=[];
-  if(!blob.size||recDur<0.3){ toast('録音が短すぎたため保存しませんでした'); setMode(cur?'play':'idle'); return; }
+  if(!blob.size){ cleanupMic(); toast('録音できませんでした。もう一度録音ボタンを押してください'); setMode(cur?'play':'idle'); return; }
+  if(recDur<0.3){ toast('録音が短すぎたため保存しませんでした'); setMode(cur?'play':'idle'); return; }
   const now=Date.now();
   const n=Math.ceil(recDur/DT);
   const memo={id:String(now),name:defaultName(now),date:now,duration:recDur,mime,
@@ -1126,7 +1165,11 @@ document.querySelectorAll('.sheetBg').forEach(bg=>{
   bg.addEventListener('click',e=>{ if(e.target===bg||e.target.closest('[data-close]')) bg.classList.add('hide'); });
 });
 // 画面を離れたら録音を止めて保存（iPhoneはバックグラウンドで録音が切れるため）
-document.addEventListener('visibilitychange',()=>{ if(document.hidden&&mode==='recording') stopRec(); });
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){ if(mode==='recording') stopRec(); }
+  else if(mode!=='recording'&&!recStarting){ cleanupMic(); }   // 戻ってきたらマイクの残りを片付ける
+});
+window.addEventListener('pageshow',()=>{ if(mode!=='recording'&&!recStarting) cleanupMic(); });
 
 setMode('idle');
 resize();
